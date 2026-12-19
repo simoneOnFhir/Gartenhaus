@@ -1,0 +1,191 @@
+# -*- coding: utf-8 -*-
+"""Gartenhaus – natives FreeCAD-Modell (FreeCAD 1.0, mm).
+Makro und parameter.json zusammen im selben Ordner ablegen.
+Auch ausführbar mit Python + FreeCAD-Modulen: siehe README.
+"""
+import json
+from pathlib import Path
+import FreeCAD as App
+import Part
+
+# FreeCAD builds differ in how the macro filename is exposed.
+source = globals().get('__file__')
+ROOT = Path(source).resolve().parent if source else Path.cwd()
+if not (ROOT / 'parameter.json').is_file() and App.GuiUp:
+    from PySide import QtGui
+    filename, _ = QtGui.QFileDialog.getOpenFileName(None, 'parameter.json auswählen', str(ROOT), 'Parameter (parameter.json)')
+    if not filename:
+        raise RuntimeError('Keine Parameterdatei ausgewählt.')
+    ROOT = Path(filename).resolve().parent
+P = json.loads((ROOT / 'parameter.json').read_text(encoding='utf-8'))
+
+# Eingaben und native Ausdrücke: keine benutzerdefinierten FeaturePython-Proxys.
+FIELDS = [
+    ('Kompostbreite', 'LeftWidth', 'kompostbreite_mm'),
+    ('Geräteraumbreite', 'RoomWidth', 'geraeteraumbreite_mm'),
+    ('Arbeitsbreite', 'RightWidth', 'arbeitsbreite_mm'),
+    ('Gebäudetiefe', 'Depth', 'tiefe_mm'),
+    ('Dachüberstand vorne', 'FrontOver', 'dachueberstand_vorne_mm'),
+    ('Dachüberstand hinten', 'RearOver', 'dachueberstand_hinten_mm'),
+    ('Max. Höhe Dachoberkante vorne', 'MaxHeight', 'maximale_dachhoehe_mm'),
+    ('Dachneigung nach hinten', 'Pitch', 'dachneigung_grad'),
+    ('Pfostenquerschnitt (Platzhalter)', 'Post', 'pfosten_mm'),
+    ('Einschlaghülse Breite (symbolisch)', 'Sleeve', 'huelsenbreite_mm'),
+    ('Einschlaghülse Tiefe (symbolisch)', 'AnchorDepth', 'huelsentiefe_mm'),
+    ('Höhe Hülsenkopf über Gelände', 'AnchorTop', 'huelsenkopf_mm'),
+    ('Dachaufbau vertikal (symbolisch)', 'RoofT', 'dachstaerke_mm'),
+    ('Sparrenbreite', 'RafterW', 'sparrenbreite_mm'),
+    ('Sparrenhöhe vertikal', 'RafterH', 'sparrenhoehe_mm'),
+    ('Längsträgerhöhe vertikal', 'BeamH', 'traegerhoehe_mm'),
+    ('Wandstärke (Bekleidung)', 'WallT', 'wandstaerke_mm'),
+    ('Türbreite', 'DoorW', 'tuerbreite_mm'),
+    ('Türhöhe', 'DoorH', 'tuerhoehe_mm'),
+    ('Kompostbuchten Höhe', 'CompostH', 'komposthoehe_mm'),
+    ('Pflanztisch Höhe Oberkante', 'TableH', 'pflanztischhoehe_mm'),
+    ('Pflanztisch Tiefe', 'TableD', 'pflanztischtiefe_mm'),
+    ('Regaltiefe', 'ShelfD', 'regaltiefe_mm'),
+    ('Regal unten Oberkante', 'ShelfLow', 'regalhoehe_unten_mm'),
+    ('Regal oben Oberkante', 'ShelfHigh', 'regalhoehe_oben_mm'),
+]
+
+def build(params):
+    d = App.newDocument('Gartenhaus')
+    d.Label = 'Gartenhaus – parametrischer Vorentwurf'
+    s = d.addObject('Spreadsheet::Sheet', 'Parameters')
+    s.Label = 'Parameter und Kennzahlen'
+    s.set('A1', 'EINGABEN – blaue Zellen ändern')
+    s.set('B1', 'Wert')
+    for i, (label, alias, key) in enumerate(FIELDS, 2):
+        s.set(f'A{i}', label)
+        unit = 'deg' if key.endswith('_grad') else 'mm'
+        s.set(f'B{i}', f'{params[key]} {unit}')
+        s.setAlias(f'B{i}', alias)
+        s.setBackground(f'B{i}', (0.82, 0.91, 1.0))
+    s.set('A28', 'KENNZAHLEN – automatisch')
+    values = [
+        ('Gesamtbreite', 'Total', '=LeftWidth + RoomWidth + RightWidth'),
+        ('Gesamte Dachtiefe', 'RoofDepth', '=Depth + FrontOver + RearOver'),
+        ('Neigung (dimensionslos)', 'Slope', '=tan(Pitch)'),
+        ('Dachkante hinten', 'RearEdge', '=MaxHeight - RoofDepth * Slope'),
+        ('Dachhöhe Vorderwand', 'FrontWallH', '=MaxHeight - FrontOver * Slope'),
+        ('Dachhöhe Rückwand', 'RearWallH', '=MaxHeight - (FrontOver + Depth) * Slope'),
+        ('Tür links (x)', 'DoorX', '=LeftWidth + (RoomWidth - DoorW) / 2'),
+        ('Überdachte Fläche [m²]', 'RoofArea', '=Total * RoofDepth / (1 m * 1 m)'),
+        ('Geschlossene Grundfläche [m²]', 'RoomArea', '=RoomWidth * Depth / (1 m * 1 m)'),
+        ('Dachfläche geneigt [m²]', 'RoofSurface', '=Total * RoofDepth / cos(Pitch) / (1 m * 1 m)'),
+        ('Geräteraum geometrisch [m³]', 'RoomVolume', '=RoomWidth * Depth * (FrontWallH + RearWallH) / 2 / (1 m * 1 m * 1 m)'),
+        ('Gesamt ohne Überstände [m³]', 'CoreVolume', '=Total * Depth * (FrontWallH + RearWallH) / 2 / (1 m * 1 m * 1 m)'),
+        ('Gesamt inkl. Überstände [m³]', 'GrossVolume', '=Total * RoofDepth * (MaxHeight + RearEdge) / 2 / (1 m * 1 m * 1 m)'),
+        ('Offene Bereiche [m³]', 'OpenVolume', '=CoreVolume - RoomVolume'),
+        ('Raum unter Überständen [m³]', 'OverVolume', '=GrossVolume - CoreVolume'),
+        ('Türsturz Reserve (vorne)', 'DoorReserve', '=MaxHeight - (FrontOver + WallT) * Slope - RoofT - RafterH - BeamH - DoorH'),
+    ]
+    for i, (label, alias, formula) in enumerate(values, 29):
+        s.set(f'A{i}', label); s.set(f'B{i}', formula); s.setAlias(f'B{i}', alias)
+        s.setBackground(f'B{i}', (0.88, 0.95, 0.87))
+    for cell in ('A1:B1','A28:B28'):
+        s.setBackground(cell, (0.83, 0.85, 0.88)); s.setStyle(cell, 'bold', 'add')
+    s.setColumnWidth('A', 335); s.setColumnWidth('B', 155)
+    d.recompute()
+
+    groups = {}
+    for name, label in [('Anchors','Einschlaghülsen (symbolisch)'), ('Frame','Holztragwerk (Vorentwurf)'), ('Room','Geschlossener Geräteraum'), ('Compost','Kompostbuchten links'), ('Work','Pflanztisch und Regale rechts'), ('Roof','Pultdach')]:
+        groups[name] = d.addObject('App::DocumentObjectGroup', name)
+        groups[name].Label = label
+    wood = (0.67, 0.44, 0.24); wall = (0.78, 0.60, 0.38)
+    metal = (0.43, 0.48, 0.53); sheet = (0.27, 0.34, 0.39)
+    table = (0.84, 0.70, 0.49)
+
+    # Kurze Ausdrücke in den folgenden Definitionen werden in native
+    # Spreadsheet-Referenzen umgeschrieben. Konstante Längen immer in mm.
+    import re
+    aliases = {a for _, a, _ in FIELDS + values}
+    def ex(o, prop, formula):
+        if isinstance(formula, (int, float)):
+            setattr(o, prop, formula)
+        else:
+            o.setExpression(prop, re.sub(r'\b[A-Za-z][A-Za-z0-9]*\b', lambda m: 'Parameters.' + m.group(0) if m.group(0) in aliases else m.group(0), formula))
+    def style(o, label, group, color):
+        o.Label = label; groups[group].addObject(o)
+        if App.GuiUp:
+            o.ViewObject.ShapeColor = color
+            o.ViewObject.LineColor = (0.22, 0.21, 0.19)
+            o.ViewObject.DisplayMode = 'Flat Lines'
+    def box(name, label, group, color, x,y,z,l,w,h):
+        o=d.addObject('Part::Box',name)
+        for k,v in [('Length',l),('Width',w),('Height',h),('Placement.Base.x',x),('Placement.Base.y',y),('Placement.Base.z',z)]:
+            if k.startswith('Placement') and isinstance(v,(int,float)):
+                v=f'{v} mm'
+            ex(o,k,v)
+        style(o,label,group,color); return o
+    def wedge(name,label,group,color,x0,x1,y0,y1,zlo0,zlo1,zhi0,zhi1):
+        # Part::Wedge erlaubt rechteckige Front-/Rückquerschnitte mit
+        # unterschiedlicher Höhe, ideal für das Pultdach.
+        o=d.addObject('Part::Wedge',name)
+        for k,v in [('Xmin',x0),('Xmax',x1),('X2min',x0),('X2max',x1),('Ymin',y0),('Ymax',y1),('Zmin',zlo0),('Z2min',zlo1),('Zmax',zhi0),('Z2max',zhi1)]: ex(o,k,v)
+        style(o,label,group,color); return o
+    def roofz(y, below='0 mm'):
+        return f'MaxHeight - (({y}) + FrontOver) * Slope - ({below})'
+    def sloped(name,label,group,color,x0,x1,y0,y1,top_offset,thickness):
+        return wedge(name,label,group,color,x0,x1,y0,y1,roofz(y0,f'({top_offset}) + ({thickness})'),roofz(y1,f'({top_offset}) + ({thickness})'),roofz(y0,top_offset),roofz(y1,top_offset))
+    # Koordinaten: x von links nach rechts (Vorderansicht), y nach hinten,
+    # z=0 Gelände. Dach vorne y=-FrontOver, hinten y=Depth+RearOver.
+    xs=['0 mm','LeftWidth/2 - Post/2','LeftWidth - Post/2','LeftWidth + RoomWidth - Post/2','LeftWidth + RoomWidth + RightWidth/2 - Post/2','Total - Post']
+    ys=[('Vordach','-FrontOver'), ('Vorderwand','0 mm'), ('Rückseite','Depth - Post')]
+    for j,(row,y) in enumerate(ys):
+        for i,x in enumerate(xs):
+            x1=f'({x}) + Post'; y1=f'({y}) + Post'
+            # Pfosten bis zur Unterkante der geneigten Längsträger.
+            wedge(f'Post{j}_{i}',f'Pfosten {row} {i+1}','Frame',wood,x,x1,y,y1,'AnchorTop','AnchorTop',roofz(y,'RoofT + RafterH + BeamH'),roofz(y1,'RoofT + RafterH + BeamH'))
+            box(f'Anchor{j}_{i}',f'Einschlaghülse {row} {i+1}','Anchors',metal,f'({x}) + (Post - Sleeve)/2',f'({y}) + (Post - Sleeve)/2','-AnchorDepth','Sleeve','Sleeve','AnchorDepth + AnchorTop')
+        sloped(f'Beam{j}',f'Längsträger {row}','Frame',wood,'0 mm','Total',y,f'({y}) + Post','RoofT + RafterH','BeamH')
+    # Separate Sparren, über die Breite jeweils 13 Positionen (Raster gleichmäßig).
+    for i in range(13):
+        x=f'(Total - RafterW) * {i} / 12'
+        sloped(f'Rafter{i}',f'Sparren {i+1}','Frame',wood,x,f'({x}) + RafterW','-FrontOver','Depth + RearOver','RoofT','RafterH')
+    # Geräteraum: Wandbekleidung folgt exakt Dachunterkante; die tragenden
+    # Hölzer darunter sind als separate Vorentwurfsbauteile dargestellt.
+    def panel(name,label,x0,x1,y0,y1):
+        return wedge(name,label,'Room',wall,x0,x1,y0,y1,0,0,roofz(y0,'RoofT'),roofz(y1,'RoofT'))
+    panel('RoomBack','Rückwand','LeftWidth','LeftWidth + RoomWidth','Depth - WallT','Depth')
+    panel('RoomLeft','Linke Seitenwand','LeftWidth','LeftWidth + WallT','WallT','Depth - WallT')
+    panel('RoomRight','Rechte Seitenwand','LeftWidth + RoomWidth - WallT','LeftWidth + RoomWidth','WallT','Depth - WallT')
+    panel('RoomFrontL','Vorderwand links der Tür','LeftWidth','DoorX','0 mm','WallT')
+    panel('RoomFrontR','Vorderwand rechts der Tür','DoorX + DoorW','LeftWidth + RoomWidth','0 mm','WallT')
+    wedge('DoorHeader','Bekleidung über Tür','Room',wall,'DoorX','DoorX + DoorW','0 mm','WallT','DoorH','DoorH',roofz('0 mm','RoofT'),roofz('WallT','RoofT'))
+    box('Door','Abschließbare Tür (symbolisch)','Room',wood,'DoorX + 3 mm','0 mm','3 mm','DoorW - 6 mm','WallT','DoorH - 6 mm')
+    box('DoorHandle','Griff / Schloss (symbolisch)','Room',metal,'DoorX + DoorW - 100 mm','-25 mm','950 mm','35 mm','25 mm','80 mm')
+    # 3 Kompostbuchten: offene Vorderseite, Trennwände und Rückwand.
+    box('CompostBack','Kompost Rückwand','Compost',wall,0,'Depth - WallT',0,'LeftWidth','WallT','CompostH')
+    for i in range(4):
+        x=f'(LeftWidth - WallT) * {i} / 3'
+        box(f'CompostSide{i}',f'Kompost Trennwand {i+1}','Compost',wall,x,0,0,'WallT','Depth - WallT','CompostH')
+    # Pflanztisch und zwei Regalflächen, Rückseite des rechten Bereichs.
+    workstart='LeftWidth + RoomWidth + Post/2'
+    workwidth='RightWidth - 3*Post/2'
+    box('TableTop','Pflanztisch Arbeitsplatte','Work',table,workstart,'Depth - Post - TableD','TableH - WallT',workwidth,'TableD','WallT')
+    for i in range(3):
+        x=f'({workstart}) + (({workwidth}) - Post) * {i}/2'
+        for j,y in enumerate(('Depth - Post - TableD','Depth - 2*Post')):
+            box(f'TableLeg{i}_{j}',f'Tischbein {i+1}/{j+1}','Work',wood,x,y,0,'Post','Post','TableH - WallT')
+        box(f'ShelfSupport{i}',f'Regalstütze {i+1}','Work',wood,x,'Depth - 2*Post','TableH','Post','Post','ShelfHigh - TableH')
+    for i,h in enumerate(('ShelfLow','ShelfHigh')):
+        box(f'Shelf{i}',f'Regalboden {i+1}','Work',table,workstart,'Depth - Post - ShelfD',f'{h} - WallT',workwidth,'ShelfD','WallT')
+    slab = sloped('RoofSkin','Trapezblech – vereinfachte Dachhülle','Roof',sheet,'0 mm','Total','-FrontOver','Depth + RearOver','0 mm','RoofT')
+    d.recompute()
+    bad = [o.Name for o in d.Objects if o.TypeId in ('Part::Box','Part::Wedge') and (o.Shape.isNull() or not o.Shape.isValid() or o.Shape.Volume <= 0)]
+    if bad:
+        raise ValueError('Ungültige Körper: ' + ', '.join(bad))
+    if App.GuiUp:
+        import FreeCADGui as Gui
+        # Unterirdische Platzhalter sind standardmäßig ausgeblendet.
+        groups['Anchors'].Visibility = False
+        view = Gui.activeDocument().activeView()
+        view.viewAxonometric(); view.fitAll()
+    else:
+        groups['Anchors'].Visibility = False
+    return d
+
+if __name__ == '__main__':
+    doc = build(P)
+    doc.saveAs(str(ROOT / 'Gartenhaus.FCStd'))
