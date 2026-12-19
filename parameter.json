@@ -23,5 +23,10 @@
   "pflanztischtiefe_mm": 650,
   "regaltiefe_mm": 300,
   "regalhoehe_unten_mm": 1250,
-  "regalhoehe_oben_mm": 1500
+  "regalhoehe_oben_mm": 1500,
+  "boden_bodenfreiheit_mm": 100,
+  "boden_balkenhoehe_mm": 60,
+  "boden_balkenbreite_mm": 60,
+  "boden_belag_mm": 24,
+  "boden_auflagerbreite_mm": 100
 }
